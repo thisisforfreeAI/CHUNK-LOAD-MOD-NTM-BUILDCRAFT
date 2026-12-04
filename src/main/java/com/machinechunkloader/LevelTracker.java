@@ -44,8 +44,11 @@ public final class LevelTracker {
     private static final int BOX_REFRESH_INTERVAL = 200;
     /** Ticks between rescans of held network chunks, to let go of removed cables. */
     private static final int NETWORK_RESCAN_INTERVAL = 1200;
+    /** Ticks between resets of every machine's slow-tick count. */
+    private static final int STRIKE_RESET_INTERVAL = 6000;
 
     final ServerLevel level;
+    private final String dimension;
     private final LoaderSavedData data;
 
     private final Long2ObjectOpenHashMap<Machine> machines = new Long2ObjectOpenHashMap<>();
@@ -62,6 +65,7 @@ public final class LevelTracker {
 
     LevelTracker(ServerLevel level) {
         this.level = level;
+        this.dimension = level.dimension().identifier().toString();
         this.data = LoaderSavedData.get(level);
     }
 
@@ -162,11 +166,18 @@ public final class LevelTracker {
     private void tickMachines(LoaderConfig.Parsed cfg) {
         boolean validateFull = ticks % FULL_VALIDATE_INTERVAL == 0;
         boolean refreshBoxes = ticks % BOX_REFRESH_INTERVAL == 0;
+        boolean resetStrikes = ticks % STRIKE_RESET_INTERVAL == 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         LongArrayList gone = null;
 
         for (Machine m : machines.values()) {
+            if (resetStrikes) m.slowStrikes = 0;
             if (m.full && !validateFull && !m.pending) continue;
+            if (TickGuard.isQuarantined(dimension, m.pos)) {
+                if (gone == null) gone = new LongArrayList();
+                gone.add(m.pos);
+                continue;
+            }
             LevelChunk chunk = level.getChunkSource().getChunkNow(BlockPos.getX(m.pos) >> 4, BlockPos.getZ(m.pos) >> 4);
             if (chunk == null) continue;
             cursor.set(m.pos);
@@ -203,12 +214,32 @@ public final class LevelTracker {
             }
             BlockEntityTicker<BlockEntity> ticker = m.ticker;
             if (ticker == null) continue;
+            long start = System.nanoTime();
+            TickGuard.begin(dimension, m.pos, m.typeId, cfg.hangSeconds);
             try {
                 ticker.tick(level, be.getBlockPos(), state, be);
             } catch (Throwable t) {
                 m.broken = true;
                 LOG.error("Machine {} at {} in {} threw while ticking with nobody nearby; it will only run while a player is close until the server restarts",
-                        m.typeId, cursor.immutable(), level.dimension().identifier(), t);
+                        m.typeId, cursor.immutable(), dimension, t);
+            } finally {
+                TickGuard.end();
+            }
+            long took = System.nanoTime() - start;
+            if (TickGuard.isQuarantined(dimension, m.pos)) {
+                // It hung past hangSeconds but came back in the end. Drop it now instead of waiting for a restart.
+                LOG.error("Machine {} at {} in {} finally finished a {} ms tick; it stays quarantined",
+                        m.typeId, cursor.immutable(), dimension, took / 1_000_000L);
+                if (gone == null) gone = new LongArrayList();
+                gone.add(m.pos);
+            } else if (took >= cfg.stopTickNanos) {
+                m.broken = true;
+                LOG.warn("Machine {} at {} in {} took {} ms for one tick (limit {} ms); it will only run while a player is close until the server restarts",
+                        m.typeId, cursor.immutable(), dimension, took / 1_000_000L, cfg.stopTickNanos / 1_000_000L);
+            } else if (took >= cfg.slowTickNanos && ++m.slowStrikes >= cfg.slowTickStrikes) {
+                m.broken = true;
+                LOG.warn("Machine {} at {} in {} had {} ticks over {} ms in 5 minutes; it will only run while a player is close until the server restarts",
+                        m.typeId, cursor.immutable(), dimension, m.slowStrikes, cfg.slowTickNanos / 1_000_000L);
             }
         }
 
@@ -297,6 +328,8 @@ public final class LevelTracker {
         if (id == null || !cfg.tracksNamespace(id)) return null;
         String s = id.toString();
         if (LoaderConfig.matchesAny(cfg.excluded, s)) return null;
+        if (cfg.excludedClass(be.getClass())) return null;
+        if (TickGuard.isQuarantined(dimension, be.getBlockPos().asLong())) return null;
         // Only machines that actually do something each tick on the server. Pure storage or decoration is skipped.
         if (tickerFor(be.getBlockState(), be.getType()) == null) return null;
         return s;
@@ -489,6 +522,7 @@ public final class LevelTracker {
         public String typeId;
         public boolean full;
         public boolean broken;
+        int slowStrikes;
         boolean box;
         /** Restored from save data and not yet matched with its block entity. */
         boolean pending;

@@ -29,6 +29,11 @@ public final class LoaderConfig {
     public static final ModConfigSpec.IntValue DISCOVERY_RADIUS;
     public static final ModConfigSpec.IntValue DISCOVERY_INTERVAL;
     public static final ModConfigSpec.IntValue SCANS_PER_TICK;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> EXCLUDED_CLASSES;
+    public static final ModConfigSpec.IntValue SLOW_TICK_MILLIS;
+    public static final ModConfigSpec.IntValue SLOW_TICK_STRIKES;
+    public static final ModConfigSpec.IntValue STOP_TICK_MILLIS;
+    public static final ModConfigSpec.IntValue HANG_SECONDS;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -112,6 +117,27 @@ public final class LoaderConfig {
                 .defineInRange("chunkScansPerTick", 32, 1, 1024);
         b.pop();
 
+        b.push("safety");
+        EXCLUDED_CLASSES = b.comment(
+                        "Java class name prefixes of block entities that are never kept loaded or ticked.",
+                        "NTM structure logic blocks (encounters) only matter while a player is there, and one of them",
+                        "has frozen servers when ticked with nobody nearby.")
+                .defineListAllowEmpty("excludedClasses", List.of("com.hbm.blockentity.encounter."), () -> "", LoaderConfig::isString);
+        SLOW_TICK_MILLIS = b.comment("A machine tick longer than this many milliseconds counts as slow.")
+                .defineInRange("slowTickMillis", 50, 1, 60000);
+        SLOW_TICK_STRIKES = b.comment(
+                        "Slow ticks within 5 minutes before the mod stops ticking that machine while nobody is nearby.",
+                        "It keeps running normally whenever a player is close.")
+                .defineInRange("slowTickStrikes", 20, 1, 100000);
+        STOP_TICK_MILLIS = b.comment("A single machine tick longer than this many milliseconds stops it straight away.")
+                .defineInRange("stopTickMillis", 1000, 1, 600000);
+        HANG_SECONDS = b.comment(
+                        "A machine tick still running after this many seconds is treated as hung: its position is written to",
+                        "config/machinechunkloader-quarantine.txt and it is never ticked again, even after a restart.",
+                        "Keep this below max-tick-time in server.properties (60 seconds by default).")
+                .defineInRange("hangSeconds", 15, 1, 3600);
+        b.pop();
+
         SPEC = b.build();
     }
 
@@ -172,6 +198,20 @@ public final class LoaderConfig {
         public final int discoveryRadius = DISCOVERY_RADIUS.get();
         public final int discoveryInterval = DISCOVERY_INTERVAL.get();
         public final int scansPerTick = SCANS_PER_TICK.get();
+        public final List<String> excludedClasses = EXCLUDED_CLASSES.get().stream().map(String::trim)
+                .filter(x -> !x.isEmpty()).collect(Collectors.toUnmodifiableList());
+        public final long slowTickNanos = SLOW_TICK_MILLIS.get() * 1_000_000L;
+        public final int slowTickStrikes = SLOW_TICK_STRIKES.get();
+        public final long stopTickNanos = STOP_TICK_MILLIS.get() * 1_000_000L;
+        public final int hangSeconds = HANG_SECONDS.get();
+
+        public boolean excludedClass(Class<?> c) {
+            String name = c.getName();
+            for (String prefix : excludedClasses) {
+                if (name.startsWith(prefix)) return true;
+            }
+            return false;
+        }
 
         public boolean tracksNamespace(Identifier id) {
             return namespaces.contains(id.getNamespace());

@@ -33,12 +33,21 @@ Mobs, dropped items, crops, redstone, flowing water and lava, and random ticks. 
 | `machines.edgeMarginBlocks` | `6` | Border distance that also loads the neighbour chunk |
 | `networks.networkBlocks` | NTM cables, pipes, pylons | Blocks that keep their chunk loaded |
 | `networks.fullTickingBlocks` | NTM conveyors | Blocks whose chunk is fully simulated |
+| `safety.excludedClasses` | `com.hbm.blockentity.encounter.` | Block entity classes never loaded or ticked (NTM structure logic blocks) |
+| `safety.slowTickMillis` / `slowTickStrikes` | `50` / `20` | That many slow ticks in 5 minutes stops off-screen ticking of a machine |
+| `safety.stopTickMillis` | `1000` | One tick this slow stops off-screen ticking straight away |
+| `safety.hangSeconds` | `15` | A tick still running after this long is quarantined for good |
+
+## Hang protection
+
+Every machine tick the mod makes is timed. Slow machines stop being ticked while nobody is nearby (they still run when a player is close) and are logged with their position. A background watchdog notices a tick that never returns. After `hangSeconds` it logs the stuck position and stack trace and writes the position to `config/machinechunkloader-quarantine.txt`, before Minecraft's own 60 second watchdog stops the server. Quarantined positions are never tracked or ticked again, so a broken block can freeze the server at most once. `/machineloader quarantine` lists them; `quarantine clear` empties the list and `quarantine reload` re-reads the file after you edit it.
 
 ## Commands (operators)
 
 - `/machineloader stats` shows tracked machines and held chunks per dimension.
 - `/machineloader list [page]` lists machines in your dimension with their position and mode.
 - `/machineloader rescan [radius]` scans chunks around you for machines right away.
+- `/machineloader quarantine [clear|reload]` shows, clears or reloads machines that hung the server.
 
 ## Building
 

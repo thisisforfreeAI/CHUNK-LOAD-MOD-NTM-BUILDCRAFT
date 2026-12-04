@@ -13,7 +13,8 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * {@code /machineloader stats} for every dimension, {@code list [page]} for the current one, and
- * {@code rescan [radius]} to look for machines around the caller right away.
+ * {@code rescan [radius]} to look for machines around the caller right away, and {@code quarantine [clear|reload]} for
+ * machines that hung the server.
  */
 final class LoaderCommands {
 
@@ -32,7 +33,11 @@ final class LoaderCommands {
                 .then(Commands.literal("rescan")
                         .executes(c -> rescan(c, 8))
                         .then(Commands.argument("radius", IntegerArgumentType.integer(0, 32))
-                                .executes(c -> rescan(c, IntegerArgumentType.getInteger(c, "radius"))))));
+                                .executes(c -> rescan(c, IntegerArgumentType.getInteger(c, "radius")))))
+                .then(Commands.literal("quarantine")
+                        .executes(LoaderCommands::quarantine)
+                        .then(Commands.literal("clear").executes(LoaderCommands::clearQuarantine))
+                        .then(Commands.literal("reload").executes(LoaderCommands::reloadQuarantine))));
     }
 
     private static int stats(CommandContext<CommandSourceStack> c) {
@@ -74,6 +79,31 @@ final class LoaderCommands {
             src.sendSuccess(() -> Component.literal(line), false);
         }
         return all.length;
+    }
+
+    private static int quarantine(CommandContext<CommandSourceStack> c) {
+        CommandSourceStack src = c.getSource();
+        var all = TickGuard.list();
+        if (all.isEmpty()) {
+            src.sendSuccess(() -> Component.literal("No machines are quarantined."), false);
+            return 0;
+        }
+        src.sendSuccess(() -> Component.literal(all.size() + " quarantined positions (dimension x y z), never ticked by this mod:"), false);
+        for (String line : all) src.sendSuccess(() -> Component.literal(line), false);
+        return all.size();
+    }
+
+    private static int clearQuarantine(CommandContext<CommandSourceStack> c) {
+        int n = TickGuard.clear();
+        c.getSource().sendSuccess(() -> Component.literal("Cleared " + n + " quarantined positions. They will be picked up again by the next scan."), true);
+        return n;
+    }
+
+    private static int reloadQuarantine(CommandContext<CommandSourceStack> c) {
+        TickGuard.load();
+        int n = TickGuard.list().size();
+        c.getSource().sendSuccess(() -> Component.literal("Reloaded the quarantine file: " + n + " positions."), true);
+        return n;
     }
 
     private static int rescan(CommandContext<CommandSourceStack> c, int radius) {
